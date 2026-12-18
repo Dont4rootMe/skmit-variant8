@@ -1,0 +1,12 @@
+#!/bin/bash
+#BSUB -J v8_mpi_cuda
+#BSUB -q short
+#BSUB -n 20
+#BSUB -x
+#BSUB -W 0:10
+#BSUB -m "polus-c2-ib polus-c3-ib polus-c4-ib"
+#BSUB -gpu "num=2:mode=exclusive_process"
+#BSUB -R "span[hosts=1]"
+#BSUB -o received/v8_mpi_gpu/logs/gpu.%J.out
+#BSUB -e received/v8_mpi_gpu/logs/gpu.%J.err
+exec bash manual/mpi_gpu.sh gpu
