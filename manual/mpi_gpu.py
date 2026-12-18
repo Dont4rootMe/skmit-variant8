@@ -32,6 +32,11 @@ def run(config,m,n,k=0,rep=1,role="benchmark",test=False):
         cmd += ["--test-manufactured"]
     if role=="check":
         cmd += ["--solution",str(d/"solution.csv")]
+    if mode == "mpi_cuda":
+        env["OMPI_MCA_opal_cuda_support"]="false"
+        cmd = ["bash","manual/gpu_rank.sh"] + cmd
+    else:
+        env.pop("OMPI_MCA_opal_cuda_support",None)
     if mode in ("mpi","hybrid","mpi_cuda"):
         cmd = ["mpirun","-np",str(p),"--map-by","ppr:%d:node"%p,"--bind-to","core","--report-bindings",
                "-x","OMP_NUM_THREADS","-x","OMP_PLACES","-x","OMP_PROC_BIND","-x","OMP_DYNAMIC"]+cmd

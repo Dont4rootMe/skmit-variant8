@@ -20,13 +20,14 @@ module load OpenMPI/4.0.0
 
 ## Контрольная задача
 
-Следующие команды выполняются на выделенном вычислительном узле, где видны две карты.
+Следующие команды выполняются на выделенном вычислительном узле, где видны две карты. Если LSF задаёт список `CUDA_VISIBLE_DEVICES`, сценарий `gpu_rank.sh` до запуска решателя выбирает из этого списка карту по локальному номеру процесса. Передача идёт через память CPU, поэтому поддержку CUDA внутри Open MPI отключаем.
 
 ```bash
 export LD_LIBRARY_PATH=/usr/local/cuda-10.2/lib64:$LD_LIBRARY_PATH
 bin/solver_seq --M 80 --N 80 --delta 1e-8 --solution seq.csv --output seq.json
-mpirun -np 1 bin/solver_mpi_cuda --M 80 --N 80 --delta 1e-8 --solution one.csv --output one.json
-mpirun -np 2 bin/solver_mpi_cuda --M 80 --N 80 --delta 1e-8 --solution two.csv --output two.json
+export OMPI_MCA_opal_cuda_support=false
+mpirun -np 1 bash manual/gpu_rank.sh bin/solver_mpi_cuda --M 80 --N 80 --delta 1e-8 --solution one.csv --output one.json
+mpirun -np 2 bash manual/gpu_rank.sh bin/solver_mpi_cuda --M 80 --N 80 --delta 1e-8 --solution two.csv --output two.json
 ```
 
 `M` и `N` задают число интервалов. По умолчанию решатель проверяет норму приращения. Для обычного решения опустите `--steps`. Ключ `--steps K` с целым K от 1 до (M−1)(N−1) нужен для сравнения стоимости одних и тех же K итераций на больших сетках. В этом режиме `converged` остаётся ложным. Ключ `--test-manufactured` включает тест с известным решением.
@@ -38,8 +39,8 @@ mpirun -np 2 bin/solver_mpi_cuda --M 80 --N 80 --delta 1e-8 --solution two.csv -
 ```bash
 mkdir -p received/v8_mpi_gpu/logs
 sha256sum main.cpp bin/solver_seq bin/solver_omp bin/solver_mpi bin/solver_hybrid manual/mpi_gpu.sh manual/mpi_gpu.py > received/v8_mpi_gpu/cpu.sha256
-sha256sum solver_cuda.cu bin/solver_mpi_cuda manual/mpi_gpu.sh manual/mpi_gpu.py > received/v8_mpi_gpu/gpu.sha256
-sha256sum manual/mpi_capacity.lsf manual/mpi_capacity.py > received/v8_mpi_gpu/capacity.sha256
+sha256sum solver_cuda.cu bin/solver_mpi_cuda manual/mpi_gpu.sh manual/mpi_gpu.py manual/gpu_rank.sh > received/v8_mpi_gpu/gpu.sha256
+sha256sum manual/mpi_capacity.lsf manual/mpi_capacity.py manual/gpu_rank.sh > received/v8_mpi_gpu/capacity.sha256
 bsub < manual/mpi_cpu.lsf
 bsub < manual/mpi_cuda.lsf
 bsub < manual/mpi_capacity.lsf
