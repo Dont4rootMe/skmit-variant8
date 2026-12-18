@@ -31,7 +31,7 @@ CPU_CONFIGS = (("seq", 1, 1), ("omp", 1, 20), ("mpi", 20, 1), ("hybrid", 20, 8))
 GPU_CONFIGS = (("mpi_cuda", 1, 1), ("mpi_cuda", 2, 1))
 BENCHMARK_MATRIX = (
     (800, 1200, 0, CPU_CONFIGS + GPU_CONFIGS),
-    (12600, 18900, None, CPU_CONFIGS + GPU_CONFIGS),
+    (12600, 18900, 24, CPU_CONFIGS + GPU_CONFIGS),
     (17820, 26730, 16, CPU_CONFIGS + (GPU_CONFIGS[1],)),
 )
 TOLERANCES = {
@@ -285,6 +285,10 @@ def verify_timing(row):
             "internal total exceeds external wall clock")
     loops = row["loops"]
     require(isinstance(loops, dict) and loops, "loops timing map is missing or empty")
+    common = {"coefficients", "initialize", "update", "direction", "true_residual", "statistics"}
+    special = ({"pack", "unpack", "reduce", "stencil_dot"} if row["mode"] == "mpi_cuda"
+               else {"stencil", "dot_products", "restart"})
+    require(common | special <= loops.keys(), "missing loop measurements")
     for name, value in loops.items():
         seconds = finite(value, f"loops.{name}")
         require(0 <= seconds <= row["loops_seconds"] + phase_tol, f"invalid loop time {name}")
@@ -423,30 +427,23 @@ def configuration_label(cfg):
     return f"{mode} p{ranks} t{threads}"
 
 
-def coverage(rows, notes):
-    missing = []
-    observed = defaultdict(set)
-    for row in rows:
-        observed[(row["role"], *problem(row))].add(config(row))
-    required_checks = (CPU_CONFIGS[0], *GPU_CONFIGS)
+def coverage(rows):
+    planned = set()
     for M, N, manufactured in CHECK_PROBLEMS:
-        label = f"check {M}x{N}" + (" manufactured" if manufactured else "")
-        groups = [configs for (role, m, n, steps, test, delta), configs in observed.items()
-                  if (role, m, n, steps, test) == ("check", M, N, 0, manufactured)]
-        best = max(groups, key=lambda group: len(group.intersection(required_checks)), default=set())
-        missing.extend(f"{label} missing {configuration_label(cfg)} at common delta"
-                       for cfg in required_checks if cfg not in best)
-        if (M, N, manufactured) == (80, 80, False):
-            notes.extend(f"optional {label} missing {configuration_label(cfg)} at common delta"
-                         for cfg in CPU_CONFIGS[1:] if cfg not in best)
-    for M, N, required_steps, required in BENCHMARK_MATRIX:
-        groups = [configs for (role, m, n, steps, test, delta), configs in observed.items()
-                  if (role, m, n, test) == ("benchmark", M, N, False)
-                  and (steps > 0 if required_steps is None else steps == required_steps)]
-        best = max(groups, key=lambda group: len(group.intersection(required)), default=set())
-        steps_label = "common positive prefix" if required_steps is None else f"K={required_steps}"
-        missing.extend(f"benchmark {M}x{N} {steps_label} missing {configuration_label(cfg)} at common delta"
-                       for cfg in required if cfg not in best)
+        configs = CPU_CONFIGS if (M, N, manufactured) == (80, 80, False) else CPU_CONFIGS[:1]
+        for cfg in configs + GPU_CONFIGS:
+            planned.add(("check", M, N, 0, manufactured, 1e-8, cfg, 1))
+    for M, N, steps, configs in BENCHMARK_MATRIX:
+        for cfg in configs:
+            repeats = 3 if steps == 0 or cfg[0] == "mpi_cuda" else 1 if cfg[0] == "seq" else 2
+            for k in range(1, repeats + 1):
+                planned.add(("benchmark", M, N, steps, False, 1e-8, cfg, k))
+    actual = [(row["role"], *problem(row), config(row), row["repeat"]) for row in rows
+              if row["role"] != "pilot"]
+    missing = [f"missing {case}" for case in sorted(planned - set(actual))]
+    missing.extend(f"unexpected {case}" for case in sorted(set(actual) - planned))
+    if len(actual) != len(set(actual)):
+        missing.append("duplicate run for one configuration and repeat")
     return missing
 
 
@@ -562,7 +559,7 @@ def validate(root, partial):
         except ValueError as exc:
             errors.append(f"{run_id} vs {seq['run_id']}: {exc}")
 
-    missing = incomplete + coverage(rows, notes)
+    missing = incomplete + coverage(rows)
     checks = [row for row in rows if row["role"] == "check"]
     benchmarks = [row for row in rows if row["role"] == "benchmark"]
     pilots = [row for row in rows if row["role"] == "pilot"]
