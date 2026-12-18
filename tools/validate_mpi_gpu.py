@@ -33,6 +33,7 @@ BENCHMARK_MATRIX = (
     (800, 1200, 0, CPU_CONFIGS + GPU_CONFIGS),
     (12600, 18900, 24, CPU_CONFIGS + GPU_CONFIGS),
     (17820, 26730, 16, CPU_CONFIGS + (GPU_CONFIGS[1],)),
+    (17832, 26748, 4, CPU_CONFIGS + (GPU_CONFIGS[1],)),
 )
 TOLERANCES = {
     "field_max_abs": 1e-8,
@@ -585,6 +586,8 @@ def validate(root, partial):
             "field_l2_abs": "Square root of hx*hy times the sum of squared differences at interior nodes.",
             "dense_9x11": "Dense original nonzero-Dirichlet system assembled from physical-cell intersections "
                           "with two disjoint rectangles. Compare the field and verify the residual/eigenvalue error bound.",
+            "long_series": "17820x26730 K=16 exceeded the recommended sequential duration. "
+                           "Report separately from the shorter 17832x26748 K=4 comparison.",
             "benchmark": "Compare the reported solution norm, extrema, functional, true residual, relative residual "
                          "and update to the matched reference. Reconstruct the correction RHS norm independently. "
                          "Compare timings and numerical results only at matching workload and stopping mode.",
