@@ -57,10 +57,10 @@ def run(config,m,n,k=0,rep=1,role="benchmark",test=False):
         raise ValueError("configuration mismatch "+name)
     print("DONE", name, res["solve_seconds"], meta["wall_seconds"], flush=True)
 
-if stage!='all':
+if stage not in ('all','cpu','gpu'):
     raise ValueError(stage)
 for m,n,k in [(17832,26748,4)]:
-    group = cpu + gpu[1:]
+    group = ([] if stage=='gpu' else cpu) + ([] if stage=='cpu' else gpu[1:])
     for rep in range(1,4):
         for c in group[rep-1:]+group[:rep-1]:
             if k and c[0]=="seq" and rep>1:

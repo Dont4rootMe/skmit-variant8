@@ -1,0 +1,27 @@
+#!/bin/bash
+#BSUB -J v8_capacity_cpu
+#BSUB -q short
+#BSUB -n 20
+#BSUB -x
+#BSUB -W 0:15
+#BSUB -m "polus-c2-ib polus-c3-ib polus-c4-ib"
+#BSUB -R "span[hosts=1]"
+#BSUB -o received/v8_mpi_gpu/logs/capacity_cpu.%J.out
+#BSUB -e received/v8_mpi_gpu/logs/capacity_cpu.%J.err
+set -eo pipefail
+module load OpenMPI/4.0.0
+if [[ -f /opt/rh/devtoolset-9/enable ]]; then source /opt/rh/devtoolset-9/enable; fi
+export LD_LIBRARY_PATH=/usr/local/cuda-10.2/lib64:${LD_LIBRARY_PATH:-}
+dest=received/v8_mpi_gpu
+mkdir -p "$dest"/{raw,logs}
+{
+   date -u
+   hostname
+   lscpu
+   mpirun --version
+   python3 --version
+} > "$dest/logs/environment.$LSB_JOBID.txt"
+sha256sum -c "$dest/cpu.sha256"
+sha256sum -c "$dest/gpu.sha256"
+sha256sum -c "$dest/capacity.sha256"
+python3 -E manual/mpi_capacity.py cpu

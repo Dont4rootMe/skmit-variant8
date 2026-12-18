@@ -1,14 +1,13 @@
 #!/bin/bash
-#BSUB -J v8_capacity
+#BSUB -J v8_capacity_gpu
 #BSUB -q short
-#BSUB -n 20
-#BSUB -x
-#BSUB -W 0:15
+#BSUB -n 2
+#BSUB -W 0:05
 #BSUB -m "polus-c2-ib polus-c3-ib polus-c4-ib"
 #BSUB -gpu "num=2:mode=exclusive_process"
 #BSUB -R "span[hosts=1]"
-#BSUB -o received/v8_mpi_gpu/logs/capacity.%J.out
-#BSUB -e received/v8_mpi_gpu/logs/capacity.%J.err
+#BSUB -o received/v8_mpi_gpu/logs/capacity_gpu.%J.out
+#BSUB -e received/v8_mpi_gpu/logs/capacity_gpu.%J.err
 set -eo pipefail
 module load OpenMPI/4.0.0
 if [[ -f /opt/rh/devtoolset-9/enable ]]; then source /opt/rh/devtoolset-9/enable; fi
@@ -29,4 +28,4 @@ mkdir -p "$dest"/{raw,logs}
 sha256sum -c "$dest/cpu.sha256"
 sha256sum -c "$dest/gpu.sha256"
 sha256sum -c "$dest/capacity.sha256"
-python3 -E manual/mpi_capacity.py all
+python3 -E manual/mpi_capacity.py gpu
