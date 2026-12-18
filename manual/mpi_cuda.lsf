@@ -1,8 +1,7 @@
 #!/bin/bash
 #BSUB -J v8_mpi_cuda
 #BSUB -q short
-#BSUB -n 20
-#BSUB -x
+#BSUB -n 2
 #BSUB -W 0:10
 #BSUB -m "polus-c2-ib polus-c3-ib polus-c4-ib"
 #BSUB -gpu "num=2:mode=exclusive_process"
