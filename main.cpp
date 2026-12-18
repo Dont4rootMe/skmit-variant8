@@ -8,6 +8,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#ifdef USE_MPI
+#include <mpi.h>
+#endif
 
 // ==================== Parameters ====================
 
@@ -35,6 +41,10 @@ static_assert(sizeof(loop_names)/sizeof(loop_names[0])==LOOP_TOTAL,"Missing loop
 struct World {
     int rank, size, px, py, cx, cy;
     double seconds[PROFILE_COUNT];
+#ifdef USE_MPI
+    MPI_Comm cart;
+    int left, right, down, up;
+#endif
 };
 
 struct Grid {
@@ -43,6 +53,9 @@ struct Grid {
     int i0, j0, nx, ny, stride;
     double hx, hy, weight, eps, ax, ay, lam;
     double *b, *d;
+#ifdef USE_MPI
+    MPI_Datatype face;
+#endif
 };
 
 struct Step {
@@ -61,7 +74,17 @@ struct Result {
 
 void fail(const char *s) {
     int rank = 0;
+#ifdef USE_MPI
+    int ready = 0, finalized = 0;
+    MPI_Initialized(&ready);
+    MPI_Finalized(&finalized);
+    ready = ready && !finalized;
+    if (ready) MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+#endif
     fprintf(stderr, "rank %d: %s\n", rank, s);
+#ifdef USE_MPI
+    if (ready) MPI_Abort(MPI_COMM_WORLD, 1);
+#endif
     exit(1);
 }
 
@@ -150,6 +173,10 @@ int valid_shape(int M, int N, int px, int py) {
 void make_world(Params *o, World *w) {
     memset(w, 0, sizeof(*w));
     w->size = 1;
+#ifdef USE_MPI
+    MPI_Comm_rank(MPI_COMM_WORLD, &w->rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &w->size);
+#endif
     double best = DBL_MAX;
     for (int x=1; x<=w->size; x++) {
         if (w->size % x) continue;
@@ -160,22 +187,52 @@ void make_world(Params *o, World *w) {
         if (score < best) { best=score; w->px=x; w->py=y; }
     }
     if (!w->px) fail("No process grid with domain node aspect in [1/2,2]");
+#ifdef USE_MPI
+    int dims[2] = {w->px,w->py}, periods[2] = {0,0}, coords[2];
+    MPI_Cart_create(MPI_COMM_WORLD,2,dims,periods,0,&w->cart);
+    MPI_Cart_coords(w->cart,w->rank,2,coords);
+    w->cx=coords[0]; w->cy=coords[1];
+    MPI_Cart_shift(w->cart,0,1,&w->left,&w->right);
+    MPI_Cart_shift(w->cart,1,1,&w->down,&w->up);
+#endif
 }
 
 void sum(World *w, double *v, int n) {
+#ifdef USE_MPI
+    MPI_Allreduce(MPI_IN_PLACE,v,n,MPI_DOUBLE,MPI_SUM,w->cart);
+#else
     (void)w; (void)v; (void)n;
+#endif
 }
 
 void solve_sum(World *w, double *v, int n) {
+#ifdef USE_MPI
+    double start=timer();
+#endif
     sum(w,v,n);
+#ifdef USE_MPI
+    w->seconds[COLLECTIVE]+=timer()-start;
+#endif
 }
 
 double maximum(World *w, double x) {
+#ifdef USE_MPI
+    double y;
+    MPI_Allreduce(&x,&y,1,MPI_DOUBLE,MPI_MAX,w->cart);
+    return y;
+#else
     (void)w; return x;
+#endif
 }
 
 double minimum(World *w, double x) {
+#ifdef USE_MPI
+    double y;
+    MPI_Allreduce(&x,&y,1,MPI_DOUBLE,MPI_MIN,w->cart);
+    return y;
+#else
     (void)w; return x;
+#endif
 }
 
 // ==================== Grid and coefficients ====================
@@ -223,6 +280,9 @@ void make_grid(Params *o, World *w, Grid *g) {
     g->d=(double*)allocate(count(g),sizeof(double));
 
     double start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
     for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
         int gi=g->i0+i-1, gj=g->j0+j-1;
         double x=grid_coord(gi,o->M), y=grid_coord(gj,o->N);
@@ -233,13 +293,32 @@ void make_grid(Params *o, World *w, Grid *g) {
         g->b[k]=(o->test ? 2*phi : s)-g->lam*phi;
     }
     w->seconds[COEFFICIENTS]+=timer()-start;
+#ifdef USE_MPI
+    MPI_Type_vector(g->nx,1,g->stride,MPI_DOUBLE,&g->face);
+    MPI_Type_commit(&g->face);
+#endif
 }
 
 // ==================== Matrix operations ====================
 
 void apply(Grid *g, double *x, double *a) {
     World *w=g->w;
+#ifdef USE_MPI
+    double halo_start=timer();
+    MPI_Sendrecv(x+id(g,1,1),g->ny,MPI_DOUBLE,w->left,11,
+                 x+id(g,g->nx+1,1),g->ny,MPI_DOUBLE,w->right,11,w->cart,MPI_STATUS_IGNORE);
+    MPI_Sendrecv(x+id(g,g->nx,1),g->ny,MPI_DOUBLE,w->right,12,
+                 x+id(g,0,1),g->ny,MPI_DOUBLE,w->left,12,w->cart,MPI_STATUS_IGNORE);
+    MPI_Sendrecv(x+id(g,1,1),1,g->face,w->down,13,
+                 x+id(g,1,g->ny+1),1,g->face,w->up,13,w->cart,MPI_STATUS_IGNORE);
+    MPI_Sendrecv(x+id(g,1,g->ny),1,g->face,w->up,14,
+                 x+id(g,1,0),1,g->face,w->down,14,w->cart,MPI_STATUS_IGNORE);
+    w->seconds[HALO]+=timer()-halo_start;
+#endif
     double start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
     for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
         size_t k=id(g,i,j);
         a[k]=g->d[k]*x[k]-g->ax*(x[k-g->stride]+x[k+g->stride])-g->ay*(x[k-1]+x[k+1]);
@@ -249,6 +328,9 @@ void apply(Grid *g, double *x, double *a) {
 
 double dot(Grid *g, double *a, double *b) {
     double s=0;
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:s) schedule(static)
+#endif
     for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
         size_t k=id(g,i,j); s+=a[k]*b[k];
     }
@@ -260,6 +342,9 @@ void true_state(Grid *g, double *x, double *r, double *a, double *res, double *e
     apply(g,x,a);
     double r2=0,e=0;
     double start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:r2,e) schedule(static)
+#endif
     for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
         size_t k=id(g,i,j);
         r[k]=g->b[k]-a[k]; r2+=r[k]*r[k];
@@ -294,10 +379,16 @@ void solve(Grid *g, Result *out, double process_start) {
     double *old=(double*)allocate(n,sizeof(double));
     memcpy(r,g->b,n*sizeof(double));
     if (*g->o->history) out->hist=(Step*)allocate((size_t)limit+1,sizeof(Step));
+#ifdef USE_MPI
+    MPI_Barrier(g->w->cart);
+#endif
     double start=timer();
     seconds[INIT]=start-process_start;
     double rho=0,b2=0;
     double loop_start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:rho,b2) schedule(static)
+#endif
     for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
         size_t k=id(g,i,j);
         z[k]=r[k]/g->d[k]; p[k]=z[k];
@@ -316,6 +407,9 @@ void solve(Grid *g, Result *out, double process_start) {
         apply(g,p,a);
         double pa=0,pp=0;
         loop_start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:pa,pp) schedule(static)
+#endif
         for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
             size_t k=id(g,i,j); pa+=p[k]*a[k]; pp+=p[k]*p[k];
         }
@@ -326,6 +420,9 @@ void solve(Grid *g, Result *out, double process_start) {
         double alpha=rho/pa;
         double next=0,r2=0,e=0;
         loop_start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:next,r2,e) schedule(static)
+#endif
         for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
             size_t k=id(g,i,j);
             old[k]=out->x[k]; out->x[k]+=alpha*p[k];
@@ -356,6 +453,9 @@ void solve(Grid *g, Result *out, double process_start) {
             else { out->energy=er; out->residual=rr; }
             rho=0;
             loop_start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:rho) schedule(static)
+#endif
             for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
                 size_t k=id(g,i,j);
                 z[k]=r[k]/g->d[k]; p[k]=z[k]; rho+=r[k]*z[k];
@@ -372,6 +472,9 @@ void solve(Grid *g, Result *out, double process_start) {
         double beta=next/rho;
         rho=next;
         loop_start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) schedule(static)
+#endif
         for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
             size_t k=id(g,i,j); p[k]=z[k]+beta*p[k];
         }
@@ -384,6 +487,9 @@ void solve(Grid *g, Result *out, double process_start) {
 
     double norm=0,lo=DBL_MAX,hi=-DBL_MAX,err=0;
     loop_start=timer();
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+:norm) reduction(min:lo) reduction(max:hi,err) schedule(static)
+#endif
     for (int i=1; i<=g->nx; i++) for (int j=1; j<=g->ny; j++) {
         size_t k=id(g,i,j);
         double x=grid_coord(g->i0+i-1,g->o->M), y=grid_coord(g->j0+j-1,g->o->N);
@@ -412,11 +518,26 @@ void solve(Grid *g, Result *out, double process_start) {
 // ==================== Output ====================
 
 const char *mode() {
+#if defined(USE_MPI) && defined(_OPENMP)
+    return "hybrid";
+#elif defined(USE_MPI)
+    return "mpi";
+#elif defined(_OPENMP)
+    return "omp";
+#else
     return "seq";
+#endif
 }
 
 int threads() {
     int n=1;
+#ifdef _OPENMP
+#pragma omp parallel
+    {
+#pragma omp single
+        n=omp_get_num_threads();
+    }
+#endif
     return n;
 }
 
@@ -498,9 +619,21 @@ void write_solution(Grid *g, Result *r) {
     int *counts=(int*)allocate(size,sizeof(int));
     int *offsets=(int*)allocate(size,sizeof(int));
     double *all=NULL;
+#ifdef USE_MPI
+    MPI_Gather(meta,4,MPI_INT,data,4,MPI_INT,0,g->w->cart);
+    if (!g->w->rank) {
+        int off=0;
+        for (int k=0; k<size; k++) {
+            counts[k]=data[4*k+2]*data[4*k+3]; offsets[k]=off; off+=counts[k];
+        }
+        all=(double*)allocate(off,sizeof(double));
+    }
+    MPI_Gatherv(local,g->nx*g->ny,MPI_DOUBLE,all,counts,offsets,MPI_DOUBLE,0,g->w->cart);
+#else
     memcpy(data,meta,sizeof(meta));
     counts[0]=g->nx*g->ny; offsets[0]=0;
     all=local; local=NULL;
+#endif
     if (!g->w->rank) {
         int M=g->o->M,N=g->o->N;
         double *u=(double*)allocate((size_t)(M+1)*(N+1),sizeof(double));
@@ -558,12 +691,20 @@ void self_test(Grid *g) {
 
 int main(int argc, char **argv) {
     double process_start=timer();
+#ifdef USE_MPI
+    int provided=0;
+    MPI_Init_thread(&argc,&argv,MPI_THREAD_FUNNELED,&provided);
+    if (provided<MPI_THREAD_FUNNELED) fail("MPI_THREAD_FUNNELED unavailable");
+#endif
     Params o;
     read_args(argc,argv,&o);
     World w; Grid g; Result r;
     int code=0, nt=1;
     if (o.help) {
         int rank=0;
+#ifdef USE_MPI
+        MPI_Comm_rank(MPI_COMM_WORLD,&rank);
+#endif
         if (!rank) printf("Usage: solver [--M 80 --N 80 --delta 1e-8 --max-iter K] [--steps K]\n"
                           "  [--output result.json] [--solution solution.csv] [--history history.csv]\n"
                           "  [--px PX --py PY] [--test-manufactured] [--self-test]\n"
@@ -583,6 +724,9 @@ int main(int argc, char **argv) {
             free(r.x); free(r.hist);
         }
         free(g.b); free(g.d);
+#ifdef USE_MPI
+        MPI_Type_free(&g.face); MPI_Comm_free(&w.cart);
+#endif
     }
     bool profile=!o.help && !o.self_test;
     if (profile) {
@@ -590,7 +734,13 @@ int main(int argc, char **argv) {
         double before_finalize=timer();
         w.seconds[TOTAL]=before_finalize-process_start;
         w.seconds[FINISH]=before_finalize-r.finished_at;
+#ifdef USE_MPI
+        MPI_Allreduce(MPI_IN_PLACE,w.seconds,PROFILE_COUNT,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
+#endif
     }
+#ifdef USE_MPI
+    MPI_Finalize();
+#endif
     if (profile && !w.rank) {
         double end=timer();
         // MPI cannot reduce after finalization. Include rank 0's complete
